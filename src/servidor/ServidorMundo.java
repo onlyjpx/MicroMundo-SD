@@ -86,8 +86,7 @@ public class ServidorMundo {
     // Para demonstrar concorrência entre comandos de diferentes processos.
     private final Map<String, Map<String, Long>> lastCommandVectorBySender = new ConcurrentHashMap<>();
 
-    // Monitor (não-coordenador): valida se há violação de exclusão mútua.
-    private final Map<String, String> resourceOwner = new ConcurrentHashMap<>();
+    // Exclusão mútua agora é feita P2P via JGroups LockService (sem relay do servidor).
 
     public static void main(String[] args) throws IOException {
         int port = DEFAULT_PORT;
@@ -201,93 +200,8 @@ public class ServidorMundo {
                 case "WORLD_JOIN" -> handleJoin(sessao, msg);
                 case "MAGE_SET_DIRECTION" -> handleSetDirection(sessao, msg);
                 case "WORLD_ATTACK" -> handleAttack(sessao, msg);
-                case "MUTEX_REQUEST" -> handleMutexRequest(sessao, msg);
-                case "MUTEX_REPLY" -> handleMutexReply(sessao, msg);
-                case "MUTEX_CS_ENTER" -> handleMutexCsEnter(sessao, msg);
-                case "MUTEX_CS_EXIT" -> handleMutexCsExit(sessao, msg);
                 default -> {
                 }
-            }
-        }
-    }
-
-    private void handleMutexRequest(Sessao sessao, Message msg) {
-        // O Mundo aqui só roteia: NÃO decide quem entra na seção crítica.
-        Message ev = Message.event("MUTEX_REQUEST", msg.sender);
-        ev.id = msg.id;
-        ev.lamportTimestamp = msg.lamportTimestamp;
-        ev.vectorTimestamp = msg.vectorTimestamp;
-        ev.payload = msg.payload;
-        broadcast(ev);
-    }
-
-    private void handleMutexReply(Sessao sessao, Message msg) {
-        if (msg.payload == null || !msg.payload.has("to")) {
-            return;
-        }
-        String to = msg.payload.get("to").getAsString();
-
-        Message ev = Message.event("MUTEX_REPLY", msg.sender);
-        ev.id = msg.id;
-        ev.lamportTimestamp = msg.lamportTimestamp;
-        ev.vectorTimestamp = msg.vectorTimestamp;
-        ev.payload = msg.payload;
-        sendToMage(to, ev);
-    }
-
-    private void handleMutexCsEnter(Sessao sessao, Message msg) {
-        if (msg.payload == null || !msg.payload.has("resource")) {
-            return;
-        }
-        String resource = msg.payload.get("resource").getAsString();
-        String owner = resourceOwner.putIfAbsent(resource, msg.sender);
-        if (owner != null && !owner.equals(msg.sender)) {
-            System.out.println("[MUNDO][MUTEX VIOLATION] resource=" + resource + " owner=" + owner + " new=" + msg.sender +
-                    " at L=" + lamport.getClock() + " V=" + vectorClock.snapshot());
-        }
-
-        Message ev = Message.event("MUTEX_CS_ENTER", msg.sender);
-        ev.id = msg.id;
-        ev.lamportTimestamp = msg.lamportTimestamp;
-        ev.vectorTimestamp = msg.vectorTimestamp;
-        ev.payload = msg.payload;
-        broadcast(ev);
-    }
-
-    private void handleMutexCsExit(Sessao sessao, Message msg) {
-        if (msg.payload == null || !msg.payload.has("resource")) {
-            return;
-        }
-        String resource = msg.payload.get("resource").getAsString();
-        resourceOwner.compute(resource, (k, v) -> {
-            if (v == null) {
-                return null;
-            }
-            if (v.equals(msg.sender)) {
-                return null;
-            }
-            return v;
-        });
-
-        Message ev = Message.event("MUTEX_CS_EXIT", msg.sender);
-        ev.id = msg.id;
-        ev.lamportTimestamp = msg.lamportTimestamp;
-        ev.vectorTimestamp = msg.vectorTimestamp;
-        ev.payload = msg.payload;
-        broadcast(ev);
-    }
-
-    private void sendToMage(String mageName, Message event) {
-        if (mageName == null) {
-            return;
-        }
-        for (Sessao s : sessoes) {
-            try {
-                if (mageName.equals(s.mageName) && s.conn != null) {
-                    s.conn.send(event);
-                    return;
-                }
-            } catch (Exception ignored) {
             }
         }
     }

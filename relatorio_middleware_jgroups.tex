@@ -1,0 +1,740 @@
+\documentclass[12pt,a4paper]{article}
+
+% ── Pacotes ──────────────────────────────────────────────────────────────────
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[brazil]{babel}
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+\usepackage{graphicx}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{amsmath}
+
+% ── Configuração de código Java ──────────────────────────────────────────────
+\definecolor{codebg}{RGB}{245,245,245}
+\definecolor{codecomment}{RGB}{80,120,80}
+\definecolor{codestring}{RGB}{163,21,21}
+\definecolor{codekw}{RGB}{0,0,180}
+
+\lstdefinestyle{java}{
+    language=Java,
+    basicstyle=\ttfamily\footnotesize,
+    backgroundcolor=\color{codebg},
+    keywordstyle=\color{codekw}\bfseries,
+    commentstyle=\color{codecomment}\itshape,
+    stringstyle=\color{codestring},
+    breaklines=true,
+    frame=single,
+    numbers=left,
+    numberstyle=\tiny\color{gray},
+    tabsize=4,
+    showstringspaces=false,
+    captionpos=b
+}
+
+\lstdefinestyle{xml}{
+    language=XML,
+    basicstyle=\ttfamily\footnotesize,
+    backgroundcolor=\color{codebg},
+    keywordstyle=\color{codekw}\bfseries,
+    commentstyle=\color{codecomment}\itshape,
+    stringstyle=\color{codestring},
+    breaklines=true,
+    frame=single,
+    numbers=left,
+    numberstyle=\tiny\color{gray},
+    tabsize=4,
+    showstringspaces=false,
+    captionpos=b,
+    morekeywords={config,TCP,TCPPING,MERGE3,FD_SOCK2,FD_ALL3,VERIFY_SUSPECT2,
+                  NAKACK2,UNICAST3,STABLE,GMS,UFC,MFC,FRAG2,CENTRAL_LOCK}
+}
+
+% ── Metadados ────────────────────────────────────────────────────────────────
+\title{%
+    \textbf{Relatório de Integração de Middleware} \\[0.3cm]
+    \Large Substituição do Algoritmo Ricart-Agrawala \\
+    pelo JGroups LockService no Projeto Reino dos Magos
+}
+\author{Sistemas Distribuídos}
+\date{\today}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Introdução}
+
+Este relatório documenta a integração do middleware \textbf{JGroups} no projeto
+\emph{Reino dos Magos}, especificamente na substituição do mecanismo de exclusão
+mútua distribuída. O projeto simula um mundo compartilhado em que magos autônomos
+se movimentam, interagem e competem pelo acesso a um recurso crítico compartilhado.
+
+A versão anterior utilizava uma implementação \textbf{manual} do algoritmo de
+\textbf{Ricart-Agrawala} (1981), com aproximadamente 200 linhas de código dedicadas
+à coordenação de requisições, respostas, filas diferidas e seções críticas. A nova
+versão substitui todo esse mecanismo pelo \textbf{JGroups LockService}, reduzindo a
+lógica de exclusão mútua para aproximadamente 15 linhas de código e ganhando
+tolerância a falhas, detecção automática de membership e comunicação ponto-a-ponto
+(P2P) sem dependência do servidor central.
+
+\subsection{Objetivo}
+
+O objetivo desta alteração foi demonstrar como um \textbf{middleware de comunicação
+em grupo} pode simplificar drasticamente a implementação de primitivas distribuídas,
+eliminando código manual propenso a erros e adicionando propriedades que a
+implementação artesanal não possuía (tolerância a falhas, detecção de crashes,
+entrega confiável).
+
+\subsection{Escopo das Alterações}
+
+As alterações abrangeram os seguintes arquivos:
+
+\begin{table}[H]
+\centering
+\caption{Arquivos modificados na integração do JGroups}
+\begin{tabular}{lll}
+\toprule
+\textbf{Arquivo} & \textbf{Ação} & \textbf{Descrição} \\
+\midrule
+\texttt{pom.xml}             & Modificado & Adição da dependência JGroups 5.3.1 \\
+\texttt{src/jgroups-tcp.xml} & Criado     & Configuração da pilha de protocolos TCP \\
+\texttt{src/mago/Mago.java}  & Reescrito  & Ricart-Agrawala $\to$ JGroups LockService \\
+\texttt{src/servidor/ServidorMundo.java} & Modificado & Remoção dos handlers de mutex \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Arquitetura Antes da Alteração}
+
+\subsection{Visão Geral}
+
+Na versão anterior, a exclusão mútua seguia o modelo \textbf{Ricart-Agrawala com
+relay pelo servidor}. A topologia era estrela: todos os magos se conectavam ao
+\texttt{ServidorMundo} via TCP, e o servidor atuava como intermediário (relay) para
+as mensagens de mutex entre os magos.
+
+\begin{verbatim}
+    Mago A ──TCP──> ServidorMundo ──TCP──> Mago B
+    Mago A <──TCP── ServidorMundo <──TCP── Mago B
+\end{verbatim}
+
+Cada mago mantinha a lógica completa do Ricart-Agrawala localmente, mas a
+comunicação entre magos era \textbf{indireta}: passava obrigatoriamente pelo
+servidor.
+
+\subsection{Campos do Ricart-Agrawala no \texttt{Mago.java} (Antes)}
+
+A classe \texttt{Mago} continha os seguintes campos dedicados exclusivamente à
+exclusão mútua:
+
+\begin{lstlisting}[style=java, caption={Campos do Ricart-Agrawala (removidos)}]
+private static final String RESOURCE_ID = "PONTO_RECURSO";
+private final Object raLock = new Object();
+private final Set<String> knownPeers = new HashSet<>();
+private boolean requesting = false;
+private boolean inCs = false;
+private long requestLamport = -1;
+private Map<String, Long> requestVector;
+private final Set<String> expectedReplies = new HashSet<>();
+private final Set<String> replies = new HashSet<>();
+private final Set<String> deferred = new HashSet<>();
+private long nextMutexAttemptAtMs = 0;
+\end{lstlisting}
+
+\begin{itemize}[leftmargin=2em]
+    \item \texttt{raLock}: monitor Java para proteger o estado compartilhado entre
+          a thread principal e a thread de recebimento de mensagens.
+    \item \texttt{knownPeers}: conjunto de nomes dos outros magos no mundo,
+          atualizado a cada \texttt{WORLD\_STATE} recebido.
+    \item \texttt{requesting}: flag indicando se o mago está em fase de requisição
+          (aguardando REPLYs).
+    \item \texttt{inCs}: flag indicando se o mago está dentro da seção crítica.
+    \item \texttt{requestLamport}: timestamp Lamport da requisição corrente.
+    \item \texttt{requestVector}: vetor lógico snapshot no momento da requisição.
+    \item \texttt{expectedReplies}: conjunto de peers de quem se espera REPLY.
+    \item \texttt{replies}: conjunto de peers que já responderam.
+    \item \texttt{deferred}: peers cujas requisições foram adiadas porque o mago
+          local tem prioridade.
+\end{itemize}
+
+\subsection{Métodos do Ricart-Agrawala no \texttt{Mago.java} (Antes)}
+
+Os seguintes métodos implementavam a lógica do algoritmo:
+
+\begin{enumerate}[leftmargin=2em]
+    \item \textbf{\texttt{maybeRequestCriticalSection()}} --- Verificava se o mago
+          podia iniciar uma requisição (não estar já pedindo e ter peers conhecidos).
+          Montava a mensagem \texttt{MUTEX\_REQUEST} com timestamp Lamport e enviava
+          ao servidor para relay.
+
+    \item \textbf{\texttt{handleMutexRequest(Message msg)}} --- Recebia uma
+          requisição de outro mago (via relay do servidor). Aplicava a regra do
+          Ricart-Agrawala: se o mago local não estava pedindo nem na CS, respondia
+          imediatamente; se estava na CS, adiava; se estava pedindo, comparava
+          timestamps \texttt{(Lamport, nome)} para desempate determi\-nístico.
+          Também demonstrava detecção de concorrência via relógio vetorial.
+
+    \item \textbf{\texttt{handleMutexReply(Message msg)}} --- Contabilizava REPLYs
+          recebidos. Quando todos os peers esperados haviam respondido, disparava a
+          entrada na seção crítica em thread separada.
+
+    \item \textbf{\texttt{criticalSection()}} --- Executava o trabalho na CS
+          (simulado com \texttt{Thread.sleep}). Ao final, enviava
+          \texttt{MUTEX\_CS\_EXIT} ao servidor e liberava todos os REPLYs diferidos.
+
+    \item \textbf{\texttt{sendMutexReply(String to)}} --- Construía e enviava uma
+          mensagem \texttt{MUTEX\_REPLY} direcionada a um mago específico.
+
+    \item \textbf{\texttt{compareRequest(long tsA, String idA, long tsB, String idB)}}
+          --- Comparador de total order: primeiro por timestamp Lamport, depois por
+          nome (ordem lexicográfica) para desempate.
+
+    \item \textbf{\texttt{updatePeersFromWorldState(Message msg)}} --- Extraía a
+          lista de magos do payload \texttt{WORLD\_STATE} e atualizava o conjunto
+          \texttt{knownPeers}.
+\end{enumerate}
+
+\subsection{Papel do \texttt{ServidorMundo} no Mutex (Antes)}
+
+O servidor não era coordenador da exclusão mútua --- a decisão era distribuída entre
+os magos. Porém, o servidor desempenhava três funções auxiliares:
+
+\begin{enumerate}[leftmargin=2em]
+    \item \textbf{Relay de \texttt{MUTEX\_REQUEST}}: recebia a requisição de um mago
+          e fazia broadcast para todos os outros (método \texttt{handleMutexRequest}).
+
+    \item \textbf{Relay direcionado de \texttt{MUTEX\_REPLY}}: recebia o REPLY de um
+          mago e encaminhava especificamente ao mago destinatário usando o método
+          \texttt{sendToMage(String, Message)}, que buscava a sessão TCP correta pelo
+          nome.
+
+    \item \textbf{Monitor de violação}: nos handlers \texttt{handleMutexCsEnter} e
+          \texttt{handleMutexCsExit}, o servidor mantinha um mapa
+          \texttt{resourceOwner} para detectar se dois magos entravam na seção crítica
+          simultaneamente (o que seria uma violação do algoritmo). Em caso de violação,
+          imprimia um alerta no console.
+\end{enumerate}
+
+Os métodos removidos do \texttt{ServidorMundo} foram:
+
+\begin{itemize}
+    \item \texttt{handleMutexRequest(Sessao, Message)}
+    \item \texttt{handleMutexReply(Sessao, Message)}
+    \item \texttt{handleMutexCsEnter(Sessao, Message)}
+    \item \texttt{handleMutexCsExit(Sessao, Message)}
+    \item \texttt{sendToMage(String, Message)}
+\end{itemize}
+
+E o campo removido: \texttt{Map<String, String> resourceOwner}.
+
+\subsection{Problemas da Implementação Anterior}
+
+\begin{enumerate}[leftmargin=2em]
+    \item \textbf{Ponto único de falha (SPOF)}: se o \texttt{ServidorMundo}
+          caísse, toda a comunicação de mutex era interrompida. O algoritmo de
+          Ricart-Agrawala pressupõe comunicação direta entre processos, mas a
+          implementação dependia do servidor como relay.
+
+    \item \textbf{Sem tolerância a falhas}: se um mago crashava enquanto outros
+          esperavam seu REPLY, o sistema entrava em deadlock. Não havia mecanismo
+          de detecção de falha ou timeout de membership.
+
+    \item \textbf{Sem entrega garantida}: as mensagens TCP passavam pelo servidor
+          sem confirmação end-to-end. Se a conexão falhasse entre o servidor e o
+          destinatário, o REPLY era perdido silenciosamente.
+
+    \item \textbf{Complexidade de código}: ~200 linhas de sincronização manual com
+          \texttt{synchronized}, sets de controle, flags booleanas e comparação de
+          timestamps. Código difícil de manter e propenso a \emph{race conditions}.
+
+    \item \textbf{Descoberta manual de peers}: os magos precisavam extrair a lista
+          de peers do \texttt{WORLD\_STATE} recebido periodicamente. Se o
+          \texttt{WORLD\_STATE} atrasasse, o mago não sabia de quem esperar REPLYs.
+\end{enumerate}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Arquitetura Após a Alteração}
+
+\subsection{Visão Geral}
+
+Na nova versão, a exclusão mútua é feita \textbf{ponto-a-ponto (P2P)} via
+\textbf{JGroups}, sem passar pelo servidor. Os magos formam um \textbf{grupo de
+comunicação} (\emph{cluster}) independente do \texttt{ServidorMundo}.
+
+\begin{verbatim}
+    Mago A ──TCP (JGroups)──> Mago B    (mutex P2P)
+    Mago A ──TCP (JGroups)──> Mago C    (mutex P2P)
+    Mago A ──TCP (app)─────> ServidorMundo  (mundo/movimentação)
+\end{verbatim}
+
+Agora existem \textbf{dois canais de comunicação} em cada mago:
+
+\begin{enumerate}
+    \item \textbf{Canal TCP da aplicação}: conexão com o \texttt{ServidorMundo}
+          para JOIN, movimentação, ataques e recebimento de \texttt{WORLD\_STATE}.
+          Este canal permanece inalterado.
+    \item \textbf{Canal JGroups (TCP)}: canal dedicado ao grupo \texttt{"magos-mutex"}.
+          Por ele trafegam as mensagens de lock distribuído gerenciadas
+          automaticamente pelo \texttt{CENTRAL\_LOCK}.
+\end{enumerate}
+
+\subsection{O que é o JGroups}
+
+O \textbf{JGroups} é um toolkit Java para comunicação confiável em grupo. Ele
+fornece:
+
+\begin{itemize}
+    \item \textbf{Criação e gerenciamento de grupos}: processos entram e saem de
+          clusters; o JGroups notifica todos via \emph{views}.
+    \item \textbf{Detecção de falhas}: protocolos como \texttt{FD\_SOCK2} e
+          \texttt{FD\_ALL3} detectam crashes e removem membros falhos da view.
+    \item \textbf{Entrega confiável e ordenada}: via \texttt{NAKACK2} (multicast) e
+          \texttt{UNICAST3} (unicast), com retransmissão automática.
+    \item \textbf{LockService}: implementação de \texttt{java.util.concurrent.locks.Lock}
+          distribuído. Usa o protocolo \texttt{CENTRAL\_LOCK} internamente.
+\end{itemize}
+
+\subsection{Dependência Maven}
+
+A seguinte dependência foi adicionada ao \texttt{pom.xml}:
+
+\begin{lstlisting}[style=xml, caption={Dependência JGroups no pom.xml}]
+<dependency>
+    <groupId>org.jgroups</groupId>
+    <artifactId>jgroups</artifactId>
+    <version>5.3.1.Final</version>
+</dependency>
+\end{lstlisting}
+
+\subsection{Configuração da Pilha de Protocolos (\texttt{jgroups-tcp.xml})}
+
+Foi criado o arquivo \texttt{src/jgroups-tcp.xml} com a pilha de protocolos TCP
+do JGroups. A escolha pelo TCP (ao invés de UDP multicast) é justificada pela
+necessidade de funcionar em redes que não suportam multicast (cloud, redes
+domésticas com isolamento, etc.).
+
+\begin{lstlisting}[style=xml, caption={Pilha de protocolos JGroups (jgroups-tcp.xml)}]
+<config xmlns="urn:org:jgroups"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="urn:org:jgroups
+            http://www.jgroups.org/schema/jgroups-5.3.xsd">
+
+    <TCP bind_addr="site_local"
+         bind_port="7800"
+         recv_buf_size="200K"
+         send_buf_size="200K"
+         max_bundle_size="64K"
+         sock_conn_timeout="300"/>
+
+    <TCPPING initial_hosts=
+       "${jgroups.tcpping.initial_hosts:localhost[7800]}"
+             port_range="5"/>
+
+    <MERGE3 min_interval="10000"
+            max_interval="30000"/>
+    <FD_SOCK2/>
+    <FD_ALL3 timeout="6000" interval="2000"/>
+    <VERIFY_SUSPECT2 timeout="1500"/>
+
+    <pbcast.NAKACK2 use_mcast_xmit="false"/>
+    <UNICAST3/>
+
+    <pbcast.STABLE desired_avg_gossip="50000"
+                   max_bytes="4M"/>
+    <pbcast.GMS print_local_addr="true"
+                join_timeout="1000"/>
+
+    <UFC max_credits="4M" min_threshold="0.4"/>
+    <MFC max_credits="4M" min_threshold="0.4"/>
+    <FRAG2 frag_size="60K"/>
+
+    <CENTRAL_LOCK use_thread_per_request="true"/>
+</config>
+\end{lstlisting}
+
+\subsubsection{Detalhamento dos Protocolos}
+
+\begin{table}[H]
+\centering
+\caption{Protocolos da pilha JGroups e suas funções}
+\begin{tabular}{ll}
+\toprule
+\textbf{Protocolo} & \textbf{Função} \\
+\midrule
+\texttt{TCP}             & Transporte TCP; \texttt{bind\_addr=site\_local} \\
+                         & seleciona automaticamente o IP da rede local. \\
+\texttt{TCPPING}         & Descoberta de membros via lista fixa de hosts. \\
+                         & Configurável via \texttt{-Djgroups.tcpping.initial\_hosts}. \\
+\texttt{MERGE3}          & Merge de sub-partições após healing de rede. \\
+\texttt{FD\_SOCK2}       & Detecção de falha via socket: detecta crash rápido. \\
+\texttt{FD\_ALL3}        & Detecção de falha por heartbeat (fallback). \\
+\texttt{VERIFY\_SUSPECT2}& Confirma suspeita antes de expulsar membro. \\
+\texttt{NAKACK2}         & Entrega confiável e ordenada (retransmissão). \\
+\texttt{UNICAST3}        & Entrega confiável ponto-a-ponto (unicast). \\
+\texttt{STABLE}          & Garbage collection de mensagens já entregues. \\
+\texttt{GMS}             & Group Membership Service: gerencia views do grupo. \\
+\texttt{UFC/MFC}         & Controle de fluxo (unicast e multicast). \\
+\texttt{FRAG2}           & Fragmentação de mensagens grandes. \\
+\texttt{CENTRAL\_LOCK}   & Lock distribuído centralizado no coordenador do grupo. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+O \texttt{CENTRAL\_LOCK} é o protocolo que viabiliza o \texttt{LockService}.
+Internamente, ele elege o coordenador do grupo (primeiro membro da view) como
+gerente dos locks. Requisições de lock/unlock são enviadas ao coordenador, que
+garante exclusão mútua. Se o coordenador cair, o JGroups automaticamente elege
+um novo coordenador e recupera o estado dos locks.
+
+\subsection{Nova Implementação no \texttt{Mago.java}}
+
+\subsubsection{Novos Campos}
+
+Os ~10 campos do Ricart-Agrawala foram substituídos por apenas 4:
+
+\begin{lstlisting}[style=java, caption={Novos campos de exclusão mútua com JGroups}]
+private static final String RESOURCE_ID = "PONTO_RECURSO";
+private static final String JGROUPS_CLUSTER = "magos-mutex";
+private JChannel jChannel;
+private LockService lockService;
+\end{lstlisting}
+
+\subsubsection{Método \texttt{initJGroups()}}
+
+Inicializa o canal JGroups, configura o listener de membership e cria o
+\texttt{LockService}:
+
+\begin{lstlisting}[style=java, caption={Inicialização do JGroups}]
+private void initJGroups() throws Exception {
+    jChannel = new JChannel("jgroups-tcp.xml");
+    jChannel.setName(nome);
+
+    jChannel.setReceiver(new Receiver() {
+        @Override
+        public void viewAccepted(View newView) {
+            Log.d("[" + nome + "][JGroups] View: " + newView);
+            if (verbose) {
+                System.out.println("[" + nome
+                    + "][JGroups] Membros: "
+                    + newView.getMembers());
+            }
+        }
+    });
+
+    jChannel.connect(JGROUPS_CLUSTER);
+    lockService = new LockService(jChannel);
+}
+\end{lstlisting}
+
+\begin{itemize}
+    \item \texttt{new JChannel("jgroups-tcp.xml")}: carrega a pilha de protocolos
+          do classpath.
+    \item \texttt{setName(nome)}: identifica o mago no cluster pelo seu nome.
+    \item \texttt{Receiver.viewAccepted(View)}: callback invocado quando a
+          composição do grupo muda (mago entra, sai ou falha).
+    \item \texttt{connect(JGROUPS\_CLUSTER)}: conecta ao cluster
+          \texttt{"magos-mutex"}. Se o cluster não existe, o mago é o primeiro
+          membro e se torna coordenador.
+    \item \texttt{new LockService(jChannel)}: cria o serviço de locks distribuídos
+          sobre o canal.
+\end{itemize}
+
+\subsubsection{Método \texttt{tryJGroupsCriticalSection()}}
+
+Substitui \texttt{maybeRequestCriticalSection()}, \texttt{handleMutexRequest()},
+\texttt{handleMutexReply()}, \texttt{criticalSection()}, \texttt{sendMutexReply()},
+\texttt{compareRequest()} e \texttt{updatePeersFromWorldState()} --- 7 métodos e
+~200 linhas --- por um único método de ~15 linhas:
+
+\begin{lstlisting}[style=java, caption={Seção crítica com JGroups LockService}]
+private void tryJGroupsCriticalSection() {
+    if (lockService == null) return;
+
+    Lock lock = lockService.getLock(RESOURCE_ID);
+    try {
+        boolean acquired =
+            lock.tryLock(5, TimeUnit.SECONDS);
+        if (!acquired) return;
+
+        try {
+            // === INICIO DA SECAO CRITICA ===
+            System.out.println("[" + nome
+                + "] >>> ENTROU na secao critica");
+
+            Thread.sleep(700 + random.nextInt(400));
+
+            System.out.println("[" + nome
+                + "] <<< SAIU da secao critica");
+            // === FIM DA SECAO CRITICA ===
+        } finally {
+            lock.unlock();
+        }
+    } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+    }
+}
+\end{lstlisting}
+
+\begin{itemize}
+    \item \texttt{lockService.getLock(RESOURCE\_ID)}: retorna uma instância de
+          \texttt{java.util.concurrent.locks.Lock} distribuída. Internamente, o
+          JGroups envia uma mensagem ao coordenador do grupo pedindo o lock.
+    \item \texttt{tryLock(5, TimeUnit.SECONDS)}: tenta adquirir o lock com timeout
+          de 5 segundos. Se outro mago já está na CS, o chamador bloqueia até que
+          o lock seja liberado ou o timeout expire.
+    \item \texttt{lock.unlock()}: libera o lock no \texttt{finally}, garantindo
+          que mesmo em caso de exceção o recurso é liberado.
+\end{itemize}
+
+\subsubsection{Simplificação do \texttt{onEvent()}}
+
+O handler de eventos foi simplificado com a remoção dos cases de mutex:
+
+\begin{table}[H]
+\centering
+\caption{Cases do \texttt{onEvent()} --- antes vs. depois}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Evento} & \textbf{Antes} & \textbf{Depois} \\
+\midrule
+\texttt{WORLD\_STATE}      & Processado + \texttt{updatePeers} & Processado (sem updatePeers) \\
+\texttt{MUTEX\_REQUEST}    & \texttt{handleMutexRequest()} & Removido \\
+\texttt{MUTEX\_REPLY}      & \texttt{handleMutexReply()} & Removido \\
+\texttt{MUTEX\_CS\_ENTER}  & Log & Removido \\
+\texttt{MUTEX\_CS\_EXIT}   & Log & Removido \\
+\texttt{ATTACK\_*}         & Log & Log (inalterado) \\
+\texttt{MAGE\_JOINED}      & Log & Log (inalterado) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Alterações no \texttt{ServidorMundo.java}}
+
+O servidor foi simplificado com a remoção de toda a lógica de relay de mutex:
+
+\subsubsection{Campo Removido}
+
+\begin{lstlisting}[style=java, caption={Campo removido do ServidorMundo}]
+// REMOVIDO:
+private final Map<String, String> resourceOwner
+    = new ConcurrentHashMap<>();
+\end{lstlisting}
+
+Substituído por um comentário explicativo:
+
+\begin{lstlisting}[style=java, caption={Comentário substituto}]
+// Exclusao mutua agora e feita P2P
+// via JGroups LockService (sem relay do servidor).
+\end{lstlisting}
+
+\subsubsection{Switch Cases Removidos}
+
+No método \texttt{onMessage()}, os seguintes cases foram removidos do
+\texttt{switch}:
+
+\begin{lstlisting}[style=java, caption={Cases removidos do switch em onMessage()}]
+// REMOVIDOS:
+case "MUTEX_REQUEST"  -> handleMutexRequest(sessao, msg);
+case "MUTEX_REPLY"    -> handleMutexReply(sessao, msg);
+case "MUTEX_CS_ENTER" -> handleMutexCsEnter(sessao, msg);
+case "MUTEX_CS_EXIT"  -> handleMutexCsExit(sessao, msg);
+\end{lstlisting}
+
+\subsubsection{Métodos Removidos (5 métodos)}
+
+\begin{enumerate}
+    \item \texttt{handleMutexRequest(Sessao, Message)}: fazia broadcast do REQUEST.
+    \item \texttt{handleMutexReply(Sessao, Message)}: roteava o REPLY para o mago
+          destinatário via \texttt{sendToMage()}.
+    \item \texttt{handleMutexCsEnter(Sessao, Message)}: registrava o owner do
+          recurso e detectava violações de exclusão mútua.
+    \item \texttt{handleMutexCsExit(Sessao, Message)}: liberava o recurso no mapa.
+    \item \texttt{sendToMage(String, Message)}: buscava a sessão TCP de um mago
+          pelo nome e enviava uma mensagem direcionada.
+\end{enumerate}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Comparação Detalhada: Antes vs. Depois}
+
+\begin{table}[H]
+\centering
+\caption{Comparação entre as duas implementações de exclusão mútua}
+\begin{tabular}{p{4.5cm}p{5cm}p{5cm}}
+\toprule
+\textbf{Aspecto} & \textbf{Antes (Ricart-Agrawala)} & \textbf{Depois (JGroups)} \\
+\midrule
+Algoritmo &
+Ricart-Agrawala manual &
+CENTRAL\_LOCK (LockService) \\
+\midrule
+Linhas de código (mutex) &
+$\sim$200 linhas (7 métodos + 10 campos) &
+$\sim$15 linhas (2 métodos + 4 campos) \\
+\midrule
+Comunicação &
+Indireta: Mago $\to$ Servidor $\to$ Mago &
+Direta P2P: Mago $\leftrightarrow$ Mago \\
+\midrule
+Papel do servidor &
+Relay (repassava msgs de mutex) &
+Nenhum (mutex independente) \\
+\midrule
+Tolerância a falhas &
+Nenhuma: crash de mago $=$ deadlock &
+Automática: FD\_SOCK2 + FD\_ALL3 detectam crash e removem da view \\
+\midrule
+Descoberta de peers &
+Manual: extrair do WORLD\_STATE &
+Automática: TCPPING + GMS views \\
+\midrule
+Entrega garantida &
+Não: perda silenciosa se conexão cair &
+Sim: NAKACK2 + UNICAST3 com retransmissão \\
+\midrule
+Desempate &
+(timestamp Lamport, nome) --- total order manual &
+Coordenador do grupo (FIFO de requisições) \\
+\midrule
+Detecção de violação &
+Monitor no servidor (resourceOwner map) &
+Impossível por construção (lock garante exclusão) \\
+\midrule
+Complexidade de sincronização &
+\texttt{synchronized(raLock)} + flags + sets manuais &
+\texttt{lock.tryLock()} / \texttt{lock.unlock()} \\
+\midrule
+Dependência do servidor &
+Total: servidor caiu $=$ mutex parou &
+Zero: mutex funciona sem servidor \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Fluxo de Execução}
+
+\subsection{Fluxo Anterior (Ricart-Agrawala)}
+
+\begin{enumerate}
+    \item Mago A decide tentar entrar na CS (intervalo aleatório 2.5--5s).
+    \item Mago A incrementa Lamport, guarda timestamp, cria mensagem
+          \texttt{MUTEX\_REQUEST} e envia ao \texttt{ServidorMundo}.
+    \item \texttt{ServidorMundo} recebe o REQUEST e faz broadcast para todos os
+          outros magos.
+    \item Cada mago receptor verifica:
+    \begin{itemize}
+        \item Se \textbf{não está pedindo}: envia \texttt{MUTEX\_REPLY} imediatamente.
+        \item Se \textbf{está na CS}: adia o REPLY (adiciona ao set \texttt{deferred}).
+        \item Se \textbf{está pedindo}: compara \texttt{(Lamport, nome)} ---
+              se o outro tem prioridade, cede e responde; senão, adia.
+    \end{itemize}
+    \item Os REPLYs são enviados ao \texttt{ServidorMundo}, que os roteia via
+          \texttt{sendToMage()} para o mago correto.
+    \item Quando Mago A recebe REPLYs de \textbf{todos} os peers esperados, entra na CS.
+    \item Ao sair da CS, Mago A envia \texttt{MUTEX\_CS\_EXIT} e libera todos os
+          REPLYs diferidos.
+\end{enumerate}
+
+\subsection{Fluxo Atual (JGroups LockService)}
+
+\begin{enumerate}
+    \item Mago A decide tentar entrar na CS (intervalo aleatório 2.5--5s).
+    \item Mago A chama \texttt{lockService.getLock("PONTO\_RECURSO").tryLock(5s)}.
+    \item O JGroups internamente envia uma mensagem de \texttt{LOCK} ao
+          \textbf{coordenador} do cluster (primeiro membro da view).
+    \item O coordenador verifica se o lock está livre:
+    \begin{itemize}
+        \item Se \textbf{livre}: concede o lock e responde ao Mago A.
+        \item Se \textbf{ocupado}: enfileira a requisição (FIFO).
+    \end{itemize}
+    \item Mago A recebe a concessão e entra na CS.
+    \item Mago A chama \texttt{lock.unlock()}, que envia \texttt{UNLOCK} ao
+          coordenador.
+    \item O coordenador libera o lock e concede ao próximo da fila.
+\end{enumerate}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Execução Multi-Máquina}
+
+Para executar em múltiplas máquinas, cada mago precisa saber os endereços dos
+outros membros do cluster JGroups via a propriedade de sistema
+\texttt{jgroups.tcpping.initial\_hosts}:
+
+\begin{lstlisting}[language=bash, caption={Exemplo de execução em múltiplas máquinas}]
+# Maquina 1 (IP: 192.168.1.10):
+.\mvnw.cmd exec:java "-Dexec.args=mago Gandalf 120
+    192.168.1.10 5000"
+    "-Djgroups.tcpping.initial_hosts=
+        192.168.1.10[7800],192.168.1.20[7800]"
+
+# Maquina 2 (IP: 192.168.1.20):
+.\mvnw.cmd exec:java "-Dexec.args=mago Saruman 100
+    192.168.1.10 5000"
+    "-Djgroups.tcpping.initial_hosts=
+        192.168.1.10[7800],192.168.1.20[7800]"
+\end{lstlisting}
+
+A porta 7800 é a porta do transporte JGroups TCP (definida em
+\texttt{jgroups-tcp.xml}), independente da porta do \texttt{ServidorMundo} (9000)
+ou do \texttt{NameService} (5000).
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Impacto na Arquitetura Geral}
+
+\subsection{O que NÃO mudou}
+
+\begin{itemize}
+    \item O protocolo NDJSON sobre TCP entre magos e o \texttt{ServidorMundo}.
+    \item Os relógios de Lamport e vetorial para \texttt{WORLD\_STATE}, movimentação
+          e ataques.
+    \item O \texttt{NameService} e sua função de registro/resolução.
+    \item A mecânica de ataque e o console do usuário.
+    \item A interface web (React + WebSocket).
+    \item A \texttt{MagoFactory} e o \texttt{DemoEtapa3}.
+\end{itemize}
+
+\subsection{O que mudou}
+
+\begin{itemize}
+    \item A exclusão mútua deixou de ser server-relayed e passou a ser P2P.
+    \item O servidor ficou mais leve: não processa nem roteia mensagens de mutex.
+    \item Cada mago agora abre \textbf{duas} conexões de rede: uma TCP com o
+          \texttt{ServidorMundo} (aplicação) e uma TCP com o cluster JGroups
+          (middleware de mutex).
+    \item A tolerância a falhas melhorou: se um mago crashar, o JGroups detecta
+          e remove da view em até 6 segundos (\texttt{FD\_ALL3 timeout=6000}).
+\end{itemize}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Considerações Finais}
+
+A migração do Ricart-Agrawala manual para o JGroups \texttt{LockService} demonstra
+concretamente o valor de um \textbf{middleware de comunicação em grupo} em sistemas
+distribuídos. A implementação manual, embora didaticamente valiosa para compreender os
+fundamentos do algoritmo, apresenta limitações práticas significativas:
+complexidade de código, ausência de tolerância a falhas e dependência de um relay
+centralizado.
+
+O JGroups resolve esses problemas ``de fábrica'', fornecendo detecção de falhas,
+entrega confiável, membership automático e primitivas de sincronização distribuída
+prontas para uso. A redução de ~200 para ~15 linhas de código não é apenas uma
+questão estética --- reflete a eliminação de toda uma classe de bugs potenciais
+(race conditions, deadlocks por crash, perda de mensagens) que a implementação
+manual estava suscetível.
+
+A versão anterior (Ricart-Agrawala) está preservada no histórico de controle de
+versão (Git), permitindo a comparação direta entre as duas abordagens conforme
+requisitado para a apresentação.
+
+\end{document}

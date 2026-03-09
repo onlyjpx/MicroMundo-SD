@@ -2,9 +2,8 @@ nameservice\NameService.class
 nameservice\NameServiceClient.class
 util\tcp\JsonTcpConnection.class
 protocolo\Json.class
+mago\Mago$1.class
 servidor\ServidorMundo.class
-mago\TesteMagos.class
-servidor\WebSocketMapa.class
 demo\ConsoleUsuarioEtapa3$MageSnapshot.class
 demo\DemoEtapa3.class
 mago\MagoFactory$TipoMago.class

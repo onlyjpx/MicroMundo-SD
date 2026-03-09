@@ -2,7 +2,6 @@ C:\Users\jpam1\OneDrive\Documentos\sistemas distribuidos\ProjetoReinoMagos\src\d
 C:\Users\jpam1\OneDrive\Documentos\sistemas distribuidos\ProjetoReinoMagos\src\demo\DemoEtapa3.java
 C:\Users\jpam1\OneDrive\Documentos\sistemas distribuidos\ProjetoReinoMagos\src\mago\Mago.java
 C:\Users\jpam1\OneDrive\Documentos\sistemas distribuidos\ProjetoReinoMagos\src\mago\MagoFactory.java
-C:\Users\jpam1\OneDrive\Documentos\sistemas distribuidos\ProjetoReinoMagos\src\mago\TesteMagos.java
 C:\Users\jpam1\OneDrive\Documentos\sistemas distribuidos\ProjetoReinoMagos\src\Main.java
 C:\Users\jpam1\OneDrive\Documentos\sistemas distribuidos\ProjetoReinoMagos\src\nameservice\NameService.java
 C:\Users\jpam1\OneDrive\Documentos\sistemas distribuidos\ProjetoReinoMagos\src\nameservice\NameServiceClient.java
@@ -10,7 +9,6 @@ C:\Users\jpam1\OneDrive\Documentos\sistemas distribuidos\ProjetoReinoMagos\src\p
 C:\Users\jpam1\OneDrive\Documentos\sistemas distribuidos\ProjetoReinoMagos\src\protocolo\Message.java
 C:\Users\jpam1\OneDrive\Documentos\sistemas distribuidos\ProjetoReinoMagos\src\protocolo\MessageKind.java
 C:\Users\jpam1\OneDrive\Documentos\sistemas distribuidos\ProjetoReinoMagos\src\servidor\ServidorMundo.java
-C:\Users\jpam1\OneDrive\Documentos\sistemas distribuidos\ProjetoReinoMagos\src\servidor\WebSocketMapa.java
 C:\Users\jpam1\OneDrive\Documentos\sistemas distribuidos\ProjetoReinoMagos\src\util\tcp\JsonTcpConnection.java
 C:\Users\jpam1\OneDrive\Documentos\sistemas distribuidos\ProjetoReinoMagos\src\util\tcp\JsonTcpServer.java
 C:\Users\jpam1\OneDrive\Documentos\sistemas distribuidos\ProjetoReinoMagos\src\utils\LamportClock.java

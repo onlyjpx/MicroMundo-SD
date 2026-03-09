@@ -33,6 +33,12 @@
             <version>2.0.9</version>
         </dependency>
 
+        <dependency>
+            <groupId>org.jgroups</groupId>
+            <artifactId>jgroups</artifactId>
+            <version>5.3.1.Final</version>
+        </dependency>
+
     </dependencies>
 
     <build>
@@ -52,6 +58,23 @@
                             <sources>
                                 <source>src</source>
                             </sources>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>add-src-as-resource</id>
+                        <phase>generate-resources</phase>
+                        <goals>
+                            <goal>add-resource</goal>
+                        </goals>
+                        <configuration>
+                            <resources>
+                                <resource>
+                                    <directory>src</directory>
+                                    <includes>
+                                        <include>**/*.xml</include>
+                                    </includes>
+                                </resource>
+                            </resources>
                         </configuration>
                     </execution>
                 </executions>

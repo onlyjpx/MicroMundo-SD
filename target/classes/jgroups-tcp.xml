@@ -1,0 +1,35 @@
+<config xmlns="urn:org:jgroups"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="urn:org:jgroups http://www.jgroups.org/schema/jgroups-5.3.xsd">
+
+    <!-- Transporte TCP (funciona em qualquer rede, sem multicast UDP) -->
+    <TCP bind_addr="site_local"
+         bind_port="7800"
+         recv_buf_size="200K"
+         send_buf_size="200K"
+         sock_conn_timeout="300"/>
+
+    <!-- Discovery via TCP: lista fixa de hosts (ajuste para multi-máquina) -->
+    <TCPPING initial_hosts="${jgroups.tcpping.initial_hosts:localhost[7800]}"
+             port_range="5"/>
+
+    <MERGE3 min_interval="10000" max_interval="30000"/>
+    <FD_SOCK2/>
+    <FD_ALL3 timeout="6000" interval="2000"/>
+    <VERIFY_SUSPECT2 timeout="1500"/>
+
+    <pbcast.NAKACK2 use_mcast_xmit="false"/>
+    <UNICAST3/>
+
+    <pbcast.STABLE desired_avg_gossip="50000"
+                   max_bytes="4M"/>
+
+    <pbcast.GMS print_local_addr="true"
+                join_timeout="1000"/>
+
+    <UFC max_credits="4M" min_threshold="0.4"/>
+    <MFC max_credits="4M" min_threshold="0.4"/>
+    <FRAG2 frag_size="60K"/>
+
+    <CENTRAL_LOCK/>
+</config>
